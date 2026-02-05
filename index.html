@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Softbody Simulation</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background: #1a1a2e;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: system-ui, sans-serif;
+        }
+        #container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 15px;
+        }
+        canvas {
+            background: #16213e;
+            border-radius: 8px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+        }
+        .controls {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 5px;
+            background: #e94560;
+            color: white;
+            cursor: pointer;
+            font-size: 14px;
+            transition: transform 0.1s, background 0.2s;
+        }
+        button:hover {
+            background: #ff6b6b;
+            transform: scale(1.05);
+        }
+        .info {
+            color: #8892b0;
+            font-size: 13px;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <canvas id="canvas"></canvas>
+        <div class="controls">
+            <button onclick="addSoftbody()">Add Softbody</button>
+            <button onclick="addSquare()">Add Square</button>
+            <button onclick="clearAll()">Clear All</button>
+            <button onclick="toggleGravity()">Toggle Gravity</button>
+        </div>
+        <div class="info">Click and drag to interact with softbodies</div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+
+        canvas.width = 800;
+        canvas.height = 600;
+
+        let gravity = 0.5;
+        let damping = 0.98;
+        let springStiffness = 0.4;
+        let springDamping = 0.1;
+
+        let softbodies = [];
+        let draggedPoint = null;
+        let mouseX = 0;
+        let mouseY = 0;
+
+        class Point {
+            constructor(x, y, mass = 1, pinned = false) {
+                this.x = x;
+                this.y = y;
+                this.oldX = x;
+                this.oldY = y;
+                this.mass = mass;
+                this.pinned = pinned;
+                this.ax = 0;
+                this.ay = 0;
+            }
+
+            update(dt) {
+                if (this.pinned) return;
+
+                let vx = (this.x - this.oldX) * damping;
+                let vy = (this.y - this.oldY) * damping;
+
+                this.oldX = this.x;
+                this.oldY = this.y;
+
+                this.x += vx + this.ax * dt * dt;
+                this.y += vy + this.ay * dt * dt;
+
+                this.ax = 0;
+                this.ay = gravity;
+            }
+
+            applyForce(fx, fy) {
+                this.ax += fx / this.mass;
+                this.ay += fy / this.mass;
+            }
+
+            constrain() {
+                if (this.pinned) return;
+
+                let vx = (this.x - this.oldX) * 0.5;
+                let vy = (this.y - this.oldY) * 0.5;
+
+                const margin = 5;
+
+                if (this.x < margin) {
+                    this.x = margin;
+                    this.oldX = this.x + vx * 0.5;
+                }
+                if (this.x > canvas.width - margin) {
+                    this.x = canvas.width - margin;
+                    this.oldX = this.x + vx * 0.5;
+                }
+                if (this.y < margin) {
+                    this.y = margin;
+                    this.oldY = this.y + vy * 0.5;
+                }
+                if (this.y > canvas.height - margin) {
+                    this.y = canvas.height - margin;
+                    this.oldY = this.y + vy * 0.5;
+                }
+            }
+        }
+
+        class Spring {
+            constructor(p1, p2, restLength = null, stiffness = springStiffness) {
+                this.p1 = p1;
+                this.p2 = p2;
+                this.restLength = restLength || this.getLength();
+                this.stiffness = stiffness;
+            }
+
+            getLength() {
+                let dx = this.p2.x - this.p1.x;
+                let dy = this.p2.y - this.p1.y;
+                return Math.sqrt(dx * dx + dy * dy);
+            }
+
+            update() {
+                let dx = this.p2.x - this.p1.x;
+                let dy = this.p2.y - this.p1.y;
+                let dist = Math.sqrt(dx * dx + dy * dy);
+
+                if (dist === 0) return;
+
+                let diff = (dist - this.restLength) / dist;
+
+                let offsetX = dx * diff * this.stiffness;
+                let offsetY = dy * diff * this.stiffness;
+
+                if (!this.p1.pinned) {
+                    this.p1.x += offsetX * 0.5;
+                    this.p1.y += offsetY * 0.5;
+                }
+                if (!this.p2.pinned) {
+                    this.p2.x -= offsetX * 0.5;
+                    this.p2.y -= offsetY * 0.5;
+                }
+            }
+        }
+
+        class Softbody {
+            constructor(points, springs, color, outerPoints = null) {
+                this.points = points;
+                this.springs = springs;
+                this.color = color;
+                this.outerPoints = outerPoints || points.map((_, i) => i);
+            }
+
+            update(dt) {
+                for (let point of this.points) {
+                    point.update(dt);
+                }
+
+                for (let i = 0; i < 8; i++) {
+                    for (let spring of this.springs) {
+                        spring.update();
+                    }
+                    for (let point of this.points) {
+                        point.constrain();
+                    }
+                }
+            }
+
+            draw() {
+                ctx.beginPath();
+
+                let outer = this.outerPoints;
+                if (outer.length > 2) {
+                    let pLast = this.points[outer[outer.length - 1]];
+                    let pFirst = this.points[outer[0]];
+                    let startX = (pLast.x + pFirst.x) / 2;
+                    let startY = (pLast.y + pFirst.y) / 2;
+                    ctx.moveTo(startX, startY);
+
+                    for (let i = 0; i < outer.length; i++) {
+                        let p1 = this.points[outer[i]];
+                        let p2 = this.points[outer[(i + 1) % outer.length]];
+                        let midX = (p1.x + p2.x) / 2;
+                        let midY = (p1.y + p2.y) / 2;
+                        ctx.quadraticCurveTo(p1.x, p1.y, midX, midY);
+                    }
+
+                    ctx.closePath();
+
+                    ctx.fillStyle = this.color + '80';
+                    ctx.fill();
+
+                    ctx.strokeStyle = this.color;
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                }
+
+                ctx.strokeStyle = this.color + '40';
+                ctx.lineWidth = 1;
+                for (let spring of this.springs) {
+                    ctx.beginPath();
+                    ctx.moveTo(spring.p1.x, spring.p1.y);
+                    ctx.lineTo(spring.p2.x, spring.p2.y);
+                    ctx.stroke();
+                }
+
+                ctx.fillStyle = this.color;
+                for (let point of this.points) {
+                    ctx.beginPath();
+                    ctx.arc(point.x, point.y, 4, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
+            getCenter() {
+                let cx = 0, cy = 0;
+                for (let p of this.points) {
+                    cx += p.x;
+                    cy += p.y;
+                }
+                return { x: cx / this.points.length, y: cy / this.points.length };
+            }
+
+            findClosestPoint(x, y) {
+                let closest = null;
+                let minDist = Infinity;
+
+                for (let point of this.points) {
+                    let dx = point.x - x;
+                    let dy = point.y - y;
+                    let dist = dx * dx + dy * dy;
+                    if (dist < minDist) {
+                        minDist = dist;
+                        closest = point;
+                    }
+                }
+
+                return { point: closest, dist: Math.sqrt(minDist) };
+            }
+        }
+
+        function createCircleSoftbody(cx, cy, radius, segments, color) {
+            let points = [];
+            let springs = [];
+
+            for (let i = 0; i < segments; i++) {
+                let angle = (i / segments) * Math.PI * 2;
+                let x = cx + Math.cos(angle) * radius;
+                let y = cy + Math.sin(angle) * radius;
+                points.push(new Point(x, y));
+            }
+
+            let center = new Point(cx, cy);
+            points.push(center);
+
+            for (let i = 0; i < segments; i++) {
+                springs.push(new Spring(points[i], points[(i + 1) % segments]));
+            }
+
+            for (let i = 0; i < segments; i++) {
+                springs.push(new Spring(points[i], center, null, springStiffness * 0.8));
+            }
+
+            for (let i = 0; i < segments; i++) {
+                springs.push(new Spring(points[i], points[(i + Math.floor(segments / 2)) % segments], null, springStiffness * 0.3));
+            }
+
+            for (let i = 0; i < segments; i++) {
+                springs.push(new Spring(points[i], points[(i + 2) % segments], null, springStiffness * 0.5));
+            }
+
+            let outerPoints = [];
+            for (let i = 0; i < segments; i++) {
+                outerPoints.push(i);
+            }
+
+            return new Softbody(points, springs, color, outerPoints);
+        }
+
+        function createSquareSoftbody(cx, cy, size, divisions, color) {
+            let points = [];
+            let springs = [];
+
+            let step = size / divisions;
+            let startX = cx - size / 2;
+            let startY = cy - size / 2;
+
+            for (let j = 0; j <= divisions; j++) {
+                for (let i = 0; i <= divisions; i++) {
+                    points.push(new Point(startX + i * step, startY + j * step));
+                }
+            }
+
+            let cols = divisions + 1;
+
+            for (let j = 0; j <= divisions; j++) {
+                for (let i = 0; i <= divisions; i++) {
+                    let idx = j * cols + i;
+
+                    if (i < divisions) {
+                        springs.push(new Spring(points[idx], points[idx + 1]));
+                    }
+
+                    if (j < divisions) {
+                        springs.push(new Spring(points[idx], points[idx + cols]));
+                    }
+
+                    if (i < divisions && j < divisions) {
+                        springs.push(new Spring(points[idx], points[idx + cols + 1], null, springStiffness * 0.7));
+                        springs.push(new Spring(points[idx + 1], points[idx + cols], null, springStiffness * 0.7));
+                    }
+
+                    if (i < divisions - 1) {
+                        springs.push(new Spring(points[idx], points[idx + 2], null, springStiffness * 0.5));
+                    }
+
+                    if (j < divisions - 1) {
+                        springs.push(new Spring(points[idx], points[idx + cols * 2], null, springStiffness * 0.5));
+                    }
+                }
+            }
+
+            let topLeft = 0;
+            let topRight = divisions;
+            let bottomLeft = divisions * cols;
+            let bottomRight = divisions * cols + divisions;
+            springs.push(new Spring(points[topLeft], points[bottomRight], null, springStiffness * 0.6));
+            springs.push(new Spring(points[topRight], points[bottomLeft], null, springStiffness * 0.6));
+
+            let midTop = Math.floor(divisions / 2);
+            let midBottom = divisions * cols + Math.floor(divisions / 2);
+            let midLeft = Math.floor(divisions / 2) * cols;
+            let midRight = Math.floor(divisions / 2) * cols + divisions;
+            springs.push(new Spring(points[midTop], points[midBottom], null, springStiffness * 0.5));
+            springs.push(new Spring(points[midLeft], points[midRight], null, springStiffness * 0.5));
+
+            let outerPoints = [];
+            for (let i = 0; i <= divisions; i++) {
+                outerPoints.push(i);
+            }
+            for (let j = 1; j <= divisions; j++) {
+                outerPoints.push(j * cols + divisions);
+            }
+            for (let i = divisions - 1; i >= 0; i--) {
+                outerPoints.push(divisions * cols + i);
+            }
+            for (let j = divisions - 1; j >= 1; j--) {
+                outerPoints.push(j * cols);
+            }
+
+            return new Softbody(points, springs, color, outerPoints);
+        }
+
+        function randomColor() {
+            const colors = ['#e94560', '#0f3460', '#00fff5', '#ff6b6b', '#feca57', '#48dbfb', '#ff9ff3', '#54a0ff', '#5f27cd', '#00d2d3'];
+            return colors[Math.floor(Math.random() * colors.length)];
+        }
+
+        function addSoftbody() {
+            let x = 100 + Math.random() * (canvas.width - 200);
+            let y = 100 + Math.random() * 200;
+            let radius = 40 + Math.random() * 40;
+            let segments = 12 + Math.floor(Math.random() * 8);
+            softbodies.push(createCircleSoftbody(x, y, radius, segments, randomColor()));
+        }
+
+        function addSquare() {
+            let x = 100 + Math.random() * (canvas.width - 200);
+            let y = 100 + Math.random() * 200;
+            let size = 60 + Math.random() * 40;
+            softbodies.push(createSquareSoftbody(x, y, size, 4, randomColor()));
+        }
+
+        function clearAll() {
+            softbodies = [];
+        }
+
+        function toggleGravity() {
+            gravity = gravity === 0 ? 0.5 : 0;
+        }
+
+        canvas.addEventListener('mousedown', (e) => {
+            let rect = canvas.getBoundingClientRect();
+            mouseX = e.clientX - rect.left;
+            mouseY = e.clientY - rect.top;
+
+            let closest = null;
+            let minDist = 50;
+
+            for (let body of softbodies) {
+                let result = body.findClosestPoint(mouseX, mouseY);
+                if (result.dist < minDist) {
+                    minDist = result.dist;
+                    closest = result.point;
+                }
+            }
+
+            if (closest) {
+                draggedPoint = closest;
+            }
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            let rect = canvas.getBoundingClientRect();
+            mouseX = e.clientX - rect.left;
+            mouseY = e.clientY - rect.top;
+        });
+
+        canvas.addEventListener('mouseup', () => {
+            draggedPoint = null;
+        });
+
+        canvas.addEventListener('mouseleave', () => {
+            draggedPoint = null;
+        });
+
+        function handleCollisions() {
+            for (let i = 0; i < softbodies.length; i++) {
+                for (let j = i + 1; j < softbodies.length; j++) {
+                    let body1 = softbodies[i];
+                    let body2 = softbodies[j];
+
+                    for (let p1 of body1.points) {
+                        for (let p2 of body2.points) {
+                            let dx = p2.x - p1.x;
+                            let dy = p2.y - p1.y;
+                            let dist = Math.sqrt(dx * dx + dy * dy);
+                            let minDist = 15;
+
+                            if (dist < minDist && dist > 0) {
+                                let overlap = (minDist - dist) / 2;
+                                let nx = dx / dist;
+                                let ny = dy / dist;
+
+                                if (!p1.pinned) {
+                                    p1.x -= nx * overlap;
+                                    p1.y -= ny * overlap;
+                                }
+                                if (!p2.pinned) {
+                                    p2.x += nx * overlap;
+                                    p2.y += ny * overlap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        function animate() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            ctx.strokeStyle = '#1f4068';
+            ctx.lineWidth = 1;
+            for (let x = 0; x < canvas.width; x += 40) {
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, canvas.height);
+                ctx.stroke();
+            }
+            for (let y = 0; y < canvas.height; y += 40) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(canvas.width, y);
+                ctx.stroke();
+            }
+
+            if (draggedPoint) {
+                draggedPoint.x = mouseX;
+                draggedPoint.y = mouseY;
+                draggedPoint.oldX = mouseX;
+                draggedPoint.oldY = mouseY;
+            }
+
+            for (let body of softbodies) {
+                body.update(1);
+            }
+
+            handleCollisions();
+
+            for (let body of softbodies) {
+                body.draw();
+            }
+
+            if (draggedPoint) {
+                ctx.beginPath();
+                ctx.arc(draggedPoint.x, draggedPoint.y, 10, 0, Math.PI * 2);
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+
+            requestAnimationFrame(animate);
+        }
+
+        softbodies.push(createCircleSoftbody(200, 150, 60, 16, '#e94560'));
+        softbodies.push(createCircleSoftbody(400, 100, 50, 12, '#00fff5'));
+        softbodies.push(createSquareSoftbody(600, 150, 80, 4, '#feca57'));
+
+        animate();
+    </script>
+</body>
+</html>
